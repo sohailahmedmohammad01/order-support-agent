@@ -1,0 +1,49 @@
+# docker compose up --build   (needs a .env file, see .env.example)
+# On a Mac, ./run.sh is much faster: containers there can't use the graphics chip.
+services:
+  orders:
+    build: orders
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set it in .env}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?set it in .env}
+      AGENT_URL: http://agent:8000
+    volumes: ["orders:/data"]
+    ports: ["127.0.0.1:8080:8080"]
+
+  agent:
+    build: .
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set it in .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LOCAL_MODEL: ${LOCAL_MODEL:-qwen3:8b}
+      ORDERS_URL: http://orders:8080
+      OLLAMA_URL: http://ollama:11434
+    volumes: ["chats:/data"]
+    expose: ["8000"]
+    depends_on:
+      model:
+        condition: service_completed_successfully
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    volumes: ["models:/root/.ollama"]
+    expose: ["11434"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 3s
+      retries: 20
+
+  # Downloads the model once, then stops.
+  model:
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["ollama", "pull", "${LOCAL_MODEL:-qwen3:8b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  orders:
+  chats:
+  models:

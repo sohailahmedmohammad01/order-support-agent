@@ -1,0 +1,18 @@
+[project]
+name = "order-support-agent"
+version = "0.1.0"
+description = "AI agent that answers order questions and prepares refunds for a person to approve"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi",
+    "langchain-google-genai",
+    "langchain-mcp-adapters",
+    "langchain-ollama",
+    "langgraph",
+    "langgraph-checkpoint-sqlite",
+    "pyjwt",
+    "uvicorn",
+]
+
+[tool.uv]
+package = false

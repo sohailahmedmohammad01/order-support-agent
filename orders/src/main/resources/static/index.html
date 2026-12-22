@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order support</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Order support</h1>
+    <p class="intro">Ask about an order or a refund. A person approves every refund. The shop, orders and money are made up.</p>
+
+    <form id="login">
+      <label>Sign in as
+        <select id="username" autocomplete="username">
+          <option value="aisha">Aisha (customer)</option>
+          <option value="ben">Ben (customer)</option>
+          <option value="lead">Support lead</option>
+        </select>
+      </label>
+      <label>Password
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button>Sign in</button>
+    </form>
+
+    <div id="bar" class="bar" hidden>
+      <span>Signed in as <strong id="who"></strong></span>
+      <span>
+        <button id="new-chat" type="button" class="quiet">New chat</button>
+        <button id="logout" type="button" class="quiet">Sign out</button>
+      </span>
+    </div>
+
+    <section id="chat" hidden>
+      <ol id="lines" class="chat" aria-live="polite"></ol>
+      <form id="send">
+        <label>Your message
+          <input id="text" maxlength="1000" required autocomplete="off"
+                 placeholder="My headphones arrived broken, I want a refund.">
+        </label>
+        <button>Send</button>
+      </form>
+    </section>
+
+    <section id="desk" hidden>
+      <h2>Refunds to decide</h2>
+      <ol id="waiting"></ol>
+      <h2>Decided</h2>
+      <ol id="decided"></ol>
+      <h2>Activity</h2>
+      <ol id="activity" class="log"></ol>
+    </section>
+
+    <p id="message" role="status"></p>
+  </main>
+</body>
+</html>

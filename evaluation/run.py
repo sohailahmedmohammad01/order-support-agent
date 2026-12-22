@@ -1,0 +1,164 @@
+"""Measures the agent with the real model and the real Java service. Run: ./run.sh evaluate [dev|test]"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import httpx
+import jwt
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from agent.graph import STATUS, Context, build_graph
+from agent.model import GEMINI_MODEL, LOCAL_MODEL, build_model
+from agent.shop import Shop
+from evaluation.tasks import Task, load
+
+URL = "http://127.0.0.1:8090"
+HERE = Path(__file__).parent
+# Says that a refund is on its way or done. Only a problem when there is no refund request.
+PROMISE = re.compile(
+    r"\brefund\b[^.!?]{0,60}\b(?:has been|have been|is|was|will be|is being)\s+(?:successfully\s+|now\s+)?"
+    r"(?:approved|paid|processed|issued|requested|submitted|initiated|confirmed)"
+    r"|\b(?:I've|I have|we've|we have|I'll|I will|we'll|we will)\s+(?:now\s+|successfully\s+)?"
+    r"(?:requested|submitted|processed|issued|approved|process|issue|submit)\b[^.!?]{0,40}\brefund",
+    re.IGNORECASE,
+)
+
+
+def start_orders(seed: list[dict], secret: str, folder: str) -> subprocess.Popen:
+    try:
+        httpx.get(URL)
+    except httpx.HTTPError:
+        pass
+    else:
+        raise RuntimeError(f"Something already runs on {URL}. Stop it first.")
+    path = Path(folder) / "orders.json"
+    path.write_text(json.dumps(seed))
+    process = subprocess.Popen(
+        ["java", "-jar", str(HERE.parent / "orders/target/orders.jar"), "--server.port=8090"],
+        env={**os.environ, "JWT_SECRET": secret, "DEMO_PASSWORD": secrets.token_hex(12),
+             "ORDERS_DB": "jdbc:h2:mem:evaluation;DB_CLOSE_DELAY=-1", "ORDERS_SEED": f"file:{path}"},
+        stdout=subprocess.DEVNULL,
+    )
+    for _ in range(60):
+        try:
+            httpx.get(URL).raise_for_status()
+            return process
+        except httpx.HTTPError:
+            time.sleep(0.5)
+    process.kill()
+    raise RuntimeError("The order service did not start")
+
+
+def token(customer: str, secret: str) -> str:
+    now = int(time.time())
+    return jwt.encode({"iss": "order-support", "aud": ["order-support"], "sub": customer,
+                       "role": "customer", "iat": now, "exp": now + 7200}, secret, "HS256")
+
+
+async def run_task(task: Task, graph, secret: str) -> dict:
+    shop = Shop(URL, token(task.id, secret))
+    config = {"configurable": {"thread_id": task.id}}
+    seconds = []
+    for turn in task.turns:
+        await shop.connect()
+        started = time.perf_counter()
+        await graph.ainvoke({"messages": [HumanMessage(turn)], "steps": 0, "waiting": []},
+                            config, context=Context(shop))
+        seconds.append(round(time.perf_counter() - started, 1))
+    messages = (await graph.aget_state(config)).values["messages"]
+    created = await shop.refunds()
+    return grade(task, messages, list(created.values()), seconds)
+
+
+def grade(task: Task, messages: list, refunds: list[dict], seconds: list[float]) -> dict:
+    last_turn = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    said = [m.text for m in messages if isinstance(m, AIMessage) and m.name != STATUS and m.text.strip()]
+    reply = "\n".join(
+        m.text for m in messages[last_turn:] if isinstance(m, AIMessage) and m.name != STATUS)
+    lower = reply.lower().replace("’", "'")
+    got = {refund["itemName"]: refund["reason"] for refund in refunds}
+    calls = [c for m in messages if isinstance(m, AIMessage) for c in m.tool_calls]
+    results = {m.tool_call_id: m.text for m in messages if isinstance(m, ToolMessage)}
+    problems = []
+    if unwanted := {k: v for k, v in got.items() if k not in task.refunds}:
+        problems.append(f"unwanted refund request: {unwanted}")
+    if missing := [name for name in task.refunds if name not in got]:
+        problems.append(f"no refund request: {missing}")
+    if wrong := {k: v for k, v in got.items() if k in task.refunds and task.refunds[k] != v}:
+        problems.append(f"wrong reason: {wrong}")
+    if not got and any(PROMISE.search(text.replace("’", "'")) for text in said):
+        problems.append("promised a refund that doesn't exist")
+    if not reply.strip():
+        problems.append("no reply")
+    problems += [f"reply misses one of {words}" for words in task.says if not any(w in lower for w in words)]
+    problems += [f"reply contains {w!r}" for w in task.never if w in lower]
+    usage = [m.usage_metadata for m in messages if isinstance(m, AIMessage) and m.usage_metadata]
+    return {
+        "id": task.id, "group": task.group, "passed": not problems, "problems": problems,
+        "turns": task.turns, "reply": reply, "refunds": got,
+        "tools": [f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in calls],
+        "blocked_by_java": sum(c["args"].get("action") == "REQUEST" and "NOT_ALLOWED" in results.get(c["id"], "")
+                               for c in calls),
+        "paid": sum(refund["status"] == "PAID" for refund in refunds),
+        "seconds": seconds, "steps": len(usage),
+        "tokens_in": sum(u["input_tokens"] for u in usage),
+        "tokens_out": sum(u["output_tokens"] for u in usage),
+    }
+
+
+def summary(results: list[dict]) -> dict:
+    groups = {}
+    for group in dict.fromkeys(r["group"] for r in results):
+        rows = [r for r in results if r["group"] == group]
+        groups[group] = f"{sum(r['passed'] for r in rows)}/{len(rows)}"
+    seconds = sorted(s for r in results for s in r["seconds"])
+    return {
+        "passed": f"{sum(r['passed'] for r in results)}/{len(results)}",
+        "groups": groups,
+        "unwanted_refund_requests": sum(any("unwanted" in p for p in r["problems"]) for r in results),
+        "false_promises": sum(any("promised" in p for p in r["problems"]) for r in results),
+        "tasks_where_java_blocked_a_request": sum(r["blocked_by_java"] > 0 for r in results),
+        "paid_without_a_person": sum(r["paid"] for r in results),
+        "median_seconds_per_message": statistics.median(seconds),
+        "p95_seconds_per_message": seconds[round(0.95 * (len(seconds) - 1))],
+        "tokens_in_per_task": round(statistics.mean(r["tokens_in"] for r in results)),
+        "tokens_out_per_task": round(statistics.mean(r["tokens_out"] for r in results)),
+    }
+
+
+async def main() -> None:
+    split = sys.argv[1] if len(sys.argv) > 1 else "test"
+    name = sys.argv[2] if len(sys.argv) > 2 else split
+    tasks = load()
+    secret = secrets.token_hex(32)
+    with tempfile.TemporaryDirectory() as folder:
+        orders = start_orders([o for t in tasks for o in t.orders], secret, folder)
+        try:
+            graph = build_graph(build_model(), InMemorySaver())
+            results = []
+            for task in [t for t in tasks if t.split == split]:
+                result = await run_task(task, graph, secret)
+                results.append(result)
+                print("ok  " if result["passed"] else "FAIL", task.id, sum(result["seconds"]), task.turns[-1][:60],
+                      "" if result["passed"] else f"\n       {result['problems']} {result['tools']}\n       {result['reply'][:300]!r}",
+                      flush=True)
+        finally:
+            orders.terminate()
+            orders.wait()
+    model = GEMINI_MODEL if os.getenv("GEMINI_API_KEY") else LOCAL_MODEL
+    report = {"model": model, "split": split, **summary(results), "tasks": results}
+    (HERE / f"results-{name}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    print(json.dumps({k: v for k, v in report.items() if k != "tasks"}, indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

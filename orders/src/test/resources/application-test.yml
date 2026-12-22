@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:${random.uuid};DB_CLOSE_DELAY=-1
+orders:
+  jwt-secret: a-test-secret-that-is-long-enough-1234
+  demo-password: a-test-password
+  agent-url: http://localhost:1

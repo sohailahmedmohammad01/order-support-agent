@@ -1,0 +1,30 @@
+spring:
+  datasource:
+    # A file, so refunds and the log survive a restart. The tests use memory instead.
+    url: ${ORDERS_DB:jdbc:h2:file:./data/orders}
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+  ai:
+    mcp:
+      server:
+        name: orders
+        version: 0.1.0
+        # Each call stands alone and carries its own sign-in token.
+        protocol: stateless
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
+
+server:
+  port: 8080
+
+orders:
+  # No defaults on purpose: the service won't start without them.
+  jwt-secret: ${JWT_SECRET}
+  demo-password: ${DEMO_PASSWORD}
+  agent-url: ${AGENT_URL:http://localhost:8000}
+  seed: ${ORDERS_SEED:classpath:demo-orders.json}
