@@ -92,7 +92,8 @@ def show(conversation: uuid.UUID, snapshot) -> Conversation:
     for message in snapshot.values.get("messages", []):
         if isinstance(message, HumanMessage):
             lines.append(Line(sender="customer", text=message.text))
-        elif isinstance(message, AIMessage) and message.text.strip():
+        elif isinstance(message, AIMessage) and message.text.strip() and not message.tool_calls:
+            # Text written next to a tool call has not been checked, so it isn't shown.
             sender = "status" if message.name == STATUS else "agent"
             lines.append(Line(sender=sender, text=message.text.strip()))
     return Conversation(conversation=conversation, waiting=bool(snapshot.interrupts), lines=lines)

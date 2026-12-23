@@ -1,7 +1,7 @@
 """The agent: think, use a tool, repeat, then pause if a person has to decide.
 
     load orders -> think -> act -> think -> ... -> reply
-    reply -> (refund waiting?) -> wait for a person -> tell the customer
+    reply -> check it against the records -> (refund waiting?) -> wait for a person -> tell the customer
 """
 import json
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from agent.claims import read_claims
+from agent.replies import is_true, read_reported
 from agent.shop import Shop
 
 MAX_STEPS = 8
@@ -100,6 +101,20 @@ def build_graph(model: BaseChatModel, checkpointer):
             return f"Not sent. The customer's words don't mean {chosen}. They mean {read}."
         return None
 
+    async def check_reply(state: State, runtime: Runtime[Context]) -> State:
+        """Replaces a reply about a refund that says something else than the shop's records."""
+        reply = state["messages"][-1]
+        if not reply.text.strip():
+            return {}
+        reported = await read_reported(model, reply.text, item_names(state["messages"]))
+        if not reported["paid"] and not reported["requested"]:
+            return {}
+        refunds = list((await runtime.context.shop.refunds()).values())
+        if is_true(reported, refunds):
+            return {}
+        # The same id overwrites the reply, so the AI doesn't read its own mistake later.
+        return {"messages": [AIMessage(records(refunds), name=STATUS, id=reply.id)]}
+
     async def give_up(state: State) -> State:
         # Every tool call needs an answer, or some models reject the customer's next message.
         skipped = [ToolMessage("Not done: too many steps.", tool_call_id=call["id"], name=call["name"])
@@ -132,22 +147,32 @@ def build_graph(model: BaseChatModel, checkpointer):
     def after_think(state: State) -> str:
         if state["messages"][-1].tool_calls:
             return "act" if state["steps"] < MAX_STEPS else "give_up"
-        return after_reply(state)
+        return "check_reply"
 
     def after_reply(state: State) -> str:
         return "announce" if state.get("waiting") else END
 
     graph = StateGraph(State, context_schema=Context)
-    for node in (load_orders, think, act, give_up, announce, wait_for_person):
+    for node in (load_orders, think, act, check_reply, give_up, announce, wait_for_person):
         graph.add_node(node)
     graph.add_edge(START, "load_orders")
     graph.add_edge("load_orders", "think")
-    graph.add_conditional_edges("think", after_think, ["act", "give_up", "announce", END])
+    graph.add_conditional_edges("think", after_think, ["act", "give_up", "check_reply"])
     graph.add_edge("act", "think")
-    graph.add_conditional_edges("give_up", after_reply, ["announce", END])
+    for node in ("check_reply", "give_up"):
+        graph.add_conditional_edges(node, after_reply, ["announce", END])
     graph.add_edge("announce", "wait_for_person")
     graph.add_edge("wait_for_person", END)
     return graph.compile(checkpointer=checkpointer)
+
+
+def records(refunds: list[dict]) -> str:
+    if not refunds:
+        return ("The shop's records show no refund for you. To ask for one, tell me which item it is and "
+                "what is wrong with it.")
+    words = {"PAID": "approved and paid", "REJECTED": "not approved", "WAITING": "waiting for a person to decide"}
+    return "The shop's records show:\n" + "\n".join(
+        f"Refund request {r['id']}: {r['itemName']}, ${r['amount']:.2f}, {words[r['status']]}." for r in refunds)
 
 
 def item_names(messages: list[AnyMessage]) -> list[str]:

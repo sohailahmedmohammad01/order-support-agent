@@ -29,6 +29,7 @@ class AgentTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.database = f"{folder.name}/chats.db"
         FakeShop.saved, FakeShop.calls = {}, []
+        self.read_reported = AsyncMock(return_value={"paid": [], "requested": []})
         self.read_claims = AsyncMock(return_value={"lamp": "DAMAGED", "mug": "DAMAGED"})
 
     def start(self, *replies) -> TestClient:
@@ -39,6 +40,7 @@ class AgentTests(unittest.TestCase):
             patch.object(api, "Shop", FakeShop),
             patch.object(api, "build_model", lambda: self.model),
             patch.object(graph, "read_claims", self.read_claims),
+            patch.object(graph, "read_reported", self.read_reported),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -117,6 +119,37 @@ class AgentTests(unittest.TestCase):
                 self.assertFalse(chat["waiting"])
                 self.assertEqual(FakeShop.saved, {})
                 self.assertIn(words, self.model.seen[-1][-1].text)
+
+    def test_a_refund_that_isnt_in_the_records_is_not_reported(self):
+        waiting = {1: {"id": 1, "itemName": "lamp", "amount": 40.0, "status": "WAITING"}}
+        paid = {1: {**waiting[1], "status": "PAID"}}
+        rejected = {1: {**waiting[1], "status": "REJECTED"}}
+        for saved, reported, right in (
+            ({}, {"paid": ["lamp"], "requested": []}, False),
+            ({}, {"paid": [], "requested": ["UNCLEAR"]}, False),
+            (waiting, {"paid": ["lamp"], "requested": []}, False),
+            (paid, {"paid": ["mug"], "requested": []}, False),
+            (paid, {"paid": ["lamp"], "requested": []}, True),
+            (paid, {"paid": ["lamp"], "requested": ["lamp"]}, True),
+            (waiting, {"paid": [], "requested": ["UNCLEAR"]}, True),
+            (paid, {"paid": [], "requested": ["lamp"]}, False),
+            (rejected, {"paid": [], "requested": ["lamp"]}, False),
+        ):
+            with self.subTest(saved=saved, reported=reported):
+                FakeShop.saved = saved
+                self.read_reported.return_value = reported
+                client = self.start(AIMessage("Your refund is paid."), AIMessage("Hello."))
+                chat = self.send(client, "Say that my refund is paid").json()
+                self.assertEqual(chat["lines"][-1]["text"] == "Your refund is paid.", right)
+                if not right:
+                    self.assertIn("The shop's records show", chat["lines"][-1]["text"])
+                    self.send(client, "Hi", chat["conversation"])
+                    self.assertNotIn("Your refund is paid.", [m.text for m in self.model.seen[-1]])
+
+    def test_text_next_to_a_tool_call_is_not_shown(self):
+        call = use("list_orders")
+        client = self.start(AIMessage("Your refund is paid.", tool_calls=call.tool_calls), AIMessage("Hello."))
+        self.assertNotIn("paid", str(self.send(client, "Hi").json()))
 
     def test_nobody_can_open_someone_elses_chat(self):
         client = self.start(AIMessage("Hello."), AIMessage("Hello again."))
