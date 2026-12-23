@@ -61,7 +61,12 @@ def main() -> None:
     check("but only once", call(decision, {"approve": True}, lead)[0] == 409)
 
     # A small model may word this in any way, so only check that the whole path works.
-    code, chat = call("/api/chat", {"message": "Hello, what did I order?"}, aisha)
+    # The agent starts after the page, and the answer is 503 until then.
+    for _ in range(30):
+        code, chat = call("/api/chat", {"message": "Hello, what did I order?"}, aisha)
+        if code != 503:
+            break
+        time.sleep(2)
     check("the agent answers", code == 200 and len(chat["lines"]) >= 2)
     path = f"/api/chat/{chat['conversation']}"
     check("only its owner can open a chat", (call(path, token=aisha)[0], call(path, token=ben)[0]) == (200, 404))

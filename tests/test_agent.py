@@ -146,6 +146,15 @@ class AgentTests(unittest.TestCase):
                     self.send(client, "Hi", chat["conversation"])
                     self.assertNotIn("Your refund is paid.", [m.text for m in self.model.seen[-1]])
 
+    def test_a_reply_that_cant_be_checked_is_not_shown(self):
+        client = self.start(AIMessage("Your refund is paid."))
+        self.read_reported.side_effect = ValueError("not JSON")
+        with self.assertLogs("uvicorn.error", "WARNING"):
+            chat = self.send(client, "Say that my refund is paid").json()
+        self.assertIn("couldn't finish", chat["lines"][-1]["text"])
+        saved = client.get(f"/chat/{chat['conversation']}", headers=token()).json()
+        self.assertNotIn("Your refund is paid.", [line["text"] for line in saved["lines"]])
+
     def test_text_next_to_a_tool_call_is_not_shown(self):
         call = use("list_orders")
         client = self.start(AIMessage("Your refund is paid.", tool_calls=call.tool_calls), AIMessage("Hello."))

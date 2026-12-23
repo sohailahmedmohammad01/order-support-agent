@@ -4,6 +4,7 @@
     reply -> check it against the records -> (refund waiting?) -> wait for a person -> tell the customer
 """
 import json
+import logging
 from dataclasses import dataclass
 from typing import Annotated, TypedDict
 
@@ -18,8 +19,10 @@ from agent.claims import read_claims
 from agent.replies import is_true, read_reported
 from agent.shop import Shop
 
+log = logging.getLogger("uvicorn.error")
 MAX_STEPS = 8
 STATUS = "status"  # Marks messages written by our code, not by the AI.
+SORRY = "I couldn't finish this. Please say it another way, or ask for a person."
 
 PROMPT = """You are the support assistant of a small online shop. You help the signed-in customer with \
 their own orders and refunds. Reply in one to three short, friendly sentences, in plain text.
@@ -106,7 +109,11 @@ def build_graph(model: BaseChatModel, checkpointer):
         reply = state["messages"][-1]
         if not reply.text.strip():
             return {}
-        reported = await read_reported(model, reply.text, item_names(state["messages"]))
+        try:
+            reported = await read_reported(model, reply.text, item_names(state["messages"]))
+        except Exception as error:  # A reply that can't be checked must not stay in the saved chat.
+            log.warning("reply check failed: %s", type(error).__name__)
+            return {"messages": [AIMessage(SORRY, name=STATUS, id=reply.id)]}
         if not reported["paid"] and not reported["requested"]:
             return {}
         refunds = list((await runtime.context.shop.refunds()).values())
@@ -119,8 +126,7 @@ def build_graph(model: BaseChatModel, checkpointer):
         # Every tool call needs an answer, or some models reject the customer's next message.
         skipped = [ToolMessage("Not done: too many steps.", tool_call_id=call["id"], name=call["name"])
                    for call in state["messages"][-1].tool_calls]
-        sorry = status("I couldn't finish this. Please say it another way, or ask for a person.")
-        return {"messages": [*skipped, sorry]}
+        return {"messages": [*skipped, status(SORRY)]}
 
     async def announce(state: State, runtime: Runtime[Context]) -> State:
         """The facts about a refund come from the shop's records, not from the AI."""
