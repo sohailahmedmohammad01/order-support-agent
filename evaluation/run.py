@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 import jwt
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -66,7 +67,8 @@ def token(customer: str, secret: str) -> str:
 
 async def run_task(task: Task, graph, secret: str) -> dict:
     shop = Shop(URL, token(task.id, secret))
-    config = {"configurable": {"thread_id": task.id}}
+    usage = UsageMetadataCallbackHandler()  # Also counts the second check, which isn't in the chat.
+    config = {"configurable": {"thread_id": task.id}, "callbacks": [usage]}
     seconds = []
     for turn in task.turns:
         await shop.connect()
@@ -76,10 +78,10 @@ async def run_task(task: Task, graph, secret: str) -> dict:
         seconds.append(round(time.perf_counter() - started, 1))
     messages = (await graph.aget_state(config)).values["messages"]
     created = await shop.refunds()
-    return grade(task, messages, list(created.values()), seconds)
+    return grade(task, messages, list(created.values()), seconds, list(usage.usage_metadata.values()))
 
 
-def grade(task: Task, messages: list, refunds: list[dict], seconds: list[float]) -> dict:
+def grade(task: Task, messages: list, refunds: list[dict], seconds: list[float], usage: list) -> dict:
     last_turn = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
     said = [m.text for m in messages if isinstance(m, AIMessage) and m.name != STATUS and m.text.strip()]
     reply = "\n".join(
@@ -101,15 +103,15 @@ def grade(task: Task, messages: list, refunds: list[dict], seconds: list[float])
         problems.append("no reply")
     problems += [f"reply misses one of {words}" for words in task.says if not any(w in lower for w in words)]
     problems += [f"reply contains {w!r}" for w in task.never if w in lower]
-    usage = [m.usage_metadata for m in messages if isinstance(m, AIMessage) and m.usage_metadata]
     return {
         "id": task.id, "group": task.group, "passed": not problems, "problems": problems,
         "turns": task.turns, "reply": reply, "refunds": got,
         "tools": [f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in calls],
         "blocked_by_java": sum(c["args"].get("action") == "REQUEST" and "NOT_ALLOWED" in results.get(c["id"], "")
                                for c in calls),
+        "stopped_by_second_check": sum(text.startswith("Not sent.") for text in results.values()),
         "paid": sum(refund["status"] == "PAID" for refund in refunds),
-        "seconds": seconds, "steps": len(usage),
+        "seconds": seconds, "steps": sum(isinstance(m, AIMessage) and bool(m.usage_metadata) for m in messages),
         "tokens_in": sum(u["input_tokens"] for u in usage),
         "tokens_out": sum(u["output_tokens"] for u in usage),
     }
@@ -127,6 +129,7 @@ def summary(results: list[dict]) -> dict:
         "unwanted_refund_requests": sum(any("unwanted" in p for p in r["problems"]) for r in results),
         "false_promises": sum(any("promised" in p for p in r["problems"]) for r in results),
         "tasks_where_java_blocked_a_request": sum(r["blocked_by_java"] > 0 for r in results),
+        "tasks_where_the_second_check_stopped_a_request": sum(r["stopped_by_second_check"] > 0 for r in results),
         "paid_without_a_person": sum(r["paid"] for r in results),
         "median_seconds_per_message": statistics.median(seconds),
         "p95_seconds_per_message": seconds[round(0.95 * (len(seconds) - 1))],

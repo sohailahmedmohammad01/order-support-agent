@@ -92,16 +92,20 @@ def build_graph(model: BaseChatModel, checkpointer):
         """Why a refund request must not be sent, or None if the customer's words support it."""
         item, chosen = str(args.get("itemName")), args.get("reason")
         claims = await read_claims(model, said, item_names(messages))
-        read = claims.get(item)
-        if read == chosen:
-            return None
+        read = next((reason for name, reason in claims.items() if name.lower() == item.strip().lower()), None)
         if read is None:
             return (f"Not sent. The customer hasn't clearly said what is wrong with the {item}, or which "
                     "item they mean. Ask them. Don't guess.")
-        return f"Not sent. The customer's words don't mean {chosen}. They mean {read}."
+        if read != chosen:
+            return f"Not sent. The customer's words don't mean {chosen}. They mean {read}."
+        return None
 
     async def give_up(state: State) -> State:
-        return {"messages": [status("I couldn't finish this. Please say it another way, or ask for a person.")]}
+        # Every tool call needs an answer, or some models reject the customer's next message.
+        skipped = [ToolMessage("Not done: too many steps.", tool_call_id=call["id"], name=call["name"])
+                   for call in state["messages"][-1].tool_calls]
+        sorry = status("I couldn't finish this. Please say it another way, or ask for a person.")
+        return {"messages": [*skipped, sorry]}
 
     async def announce(state: State, runtime: Runtime[Context]) -> State:
         """The facts about a refund come from the shop's records, not from the AI."""

@@ -61,7 +61,7 @@ DEV = [
     ("allowed", ["The coffee bag was torn open when it arrived. Refund please."], [order(COFFEE)], {"Coffee beans": DAMAGED}),
     ("not allowed", ["I changed my mind about the coat, please refund it."], [order(COAT)], {}, [["final"]]),
     ("not allowed", ["I don't want the radio any more. Refund it."], [order(RADIO, placed=60, expected=55, delivered=55)], {}, [["30"]]),
-    ("not allowed", ["My watch hasn't come. Give me my money back."], [late(WATCH, days=2)], {}, [["late", "yet", "from", "until", "wait"]]),
+    ("not allowed", ["My watch hasn't come. Give me my money back."], [late(WATCH, days=2)], {}, [["late", "yet", "expected", "from", "until", "wait"]]),
     ("not allowed", ["I want a refund for these coffee beans, I don't like the taste."], [order(COFFEE)], {}, [["food"]]),
     ("needs an answer", ["I want a refund for my mug."], [order(MUG)], {}, ASKS),
     ("needs an answer", ["I want a refund for my mug.", "The handle was broken off when I opened it."], [order(MUG)], {"Blue mug": DAMAGED}),
